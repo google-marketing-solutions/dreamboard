@@ -62,6 +62,50 @@ def get_videos_bucket_folder_path(story_id: str):
   return f"dreamboard/{story_id}/videos"
 
 
+def _resolve_story_dir(parent_folder: str, story_id: str) -> str:
+  """Validates story_id and resolves a strict child dir under parent_folder.
+
+  Args:
+      parent_folder: The base directory that must contain the story directory.
+      story_id: The unique identifier for the story.
+
+  Returns:
+      The resolved canonical path to the story directory.
+
+  Raises:
+      ValueError: If story_id is invalid, contains path separators, is a
+        symlink, or resolves outside parent_folder.
+  """
+  if (
+      not isinstance(story_id, str)
+      or not story_id.strip()
+      or story_id in (".", "..")
+      or "/" in story_id
+      or "\\" in story_id
+      or "\x00" in story_id
+  ):
+    raise ValueError(f"Invalid story_id: {story_id!r}")
+
+  resolved_parent = os.path.realpath(parent_folder)
+  candidate = os.path.join(parent_folder, story_id)
+  if os.path.islink(candidate):
+    raise ValueError(
+        f"Refusing to traverse symlink for story_id: {story_id!r}"
+    )
+
+  resolved_target = os.path.realpath(candidate)
+  try:
+    common = os.path.commonpath([resolved_parent, resolved_target])
+  except ValueError as err:
+    raise ValueError(f"Invalid story_id path: {story_id!r}") from err
+
+  if common != resolved_parent or resolved_target == resolved_parent:
+    raise ValueError(
+        f"Path {candidate!r} resolves outside {parent_folder!r}."
+    )
+  return resolved_target
+
+
 def get_videos_local_base_path(story_id: str):
   """
   Gets the local base path where videos are stored in GCS.
@@ -73,7 +117,8 @@ def get_videos_local_base_path(story_id: str):
   Returns:
       The local file system path for videos.
   """
-  return f"{get_downloaded_videos_folder_path()}/{story_id}/videos"
+  story_dir = _resolve_story_dir(get_downloaded_videos_folder_path(), story_id)
+  return os.path.join(story_dir, "videos")
 
 
 def get_videos_server_base_path(story_id: str):
@@ -87,7 +132,8 @@ def get_videos_server_base_path(story_id: str):
   Returns:
       The server's file system path for videos.
   """
-  return f"{get_downloaded_videos_folder_path()}/{story_id}/videos"
+  story_dir = _resolve_story_dir(get_downloaded_videos_folder_path(), story_id)
+  return os.path.join(story_dir, "videos")
 
 
 def get_downloaded_videos_folder_path():
@@ -118,7 +164,24 @@ def get_videos_gcs_fuse_path(story_id: str):
 def delete_downloaded_video_folder_by_story_id(story_id: str):
   """Delete folder for downloaded videos after they have been merged"""
   parent_folder = get_downloaded_videos_folder_path()
-  subfolder_to_delete = os.path.join(parent_folder, f"{story_id}")
+  try:
+    subfolder_to_delete = _resolve_story_dir(parent_folder, story_id)
+  except ValueError as err:
+    logging.warning(
+        "Refusing to delete downloaded video folder for story_id=%r: %s",
+        story_id,
+        err,
+    )
+    target_label = (
+        os.path.join(parent_folder, story_id)
+        if isinstance(story_id, str) and "\x00" not in story_id
+        else story_id
+    )
+    print(
+        f"Refusing to delete {target_label!r}: resolves outside"
+        f" {parent_folder!r}."
+    )
+    return
 
   # Check if the subfolder exists before attempting to delete it
   if os.path.exists(subfolder_to_delete) and os.path.isdir(subfolder_to_delete):
@@ -190,7 +253,10 @@ def get_images_local_base_path(story_id: str):
   Returns:
       The local file system path for images.
   """
-  return f"{os.getcwd()}/dreamboard/{story_id}/images"
+  story_dir = _resolve_story_dir(
+      os.path.join(os.getcwd(), "dreamboard"), story_id
+  )
+  return os.path.join(story_dir, "images")
 
 
 def get_images_server_base_path(story_id: str):
@@ -203,7 +269,10 @@ def get_images_server_base_path(story_id: str):
   Returns:
       The server's file system path for images.
   """
-  return f"{os.getcwd()}/app/dreamboard/{story_id}/images"
+  story_dir = _resolve_story_dir(
+      os.path.join(os.getcwd(), "app", "dreamboard"), story_id
+  )
+  return os.path.join(story_dir, "images")
 
 
 def get_images_gcs_fuse_path(story_id: str):
